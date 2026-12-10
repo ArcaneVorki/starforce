@@ -40,6 +40,14 @@
   }
   a{ color: var(--amber); }
   :focus-visible{ outline: 2px solid var(--amber); outline-offset: 2px; border-radius: 4px; }
+  .top-nav{ display:flex; gap:8px; padding: 20px 20px 0; max-width: 760px; margin: 0 auto; }
+  .top-nav-btn{
+    display:inline-flex; align-items:center; padding: 7px 16px; border-radius: 8px;
+    font-family: var(--font-mono); font-size: 12px; font-weight: 600; text-decoration: none;
+    border: 1px solid var(--border); color: var(--text-dim);
+  }
+  .top-nav-btn.active{ border-color: var(--violet); color: var(--text); background: rgba(139,123,255,0.14); }
+  .top-nav-btn:not(.active):hover{ color: var(--text); border-color: var(--violet-dim); }
   .wrap{ max-width: 760px; margin: 0 auto; padding: 48px 20px 64px; }
   h1{ font-family: var(--font-display); font-size: 2rem; margin: 0 0 6px; letter-spacing: -0.01em; }
   .sub{ color: var(--text-dim); margin: 0 0 28px; }
@@ -96,6 +104,11 @@
 </style>
 </head>
 <body>
+<div class="top-nav">
+  <a class="top-nav-btn" href="https://arcanevorki.github.io/msustat/">MSU Stat</a>
+  <span class="top-nav-btn active">Starforce Calculator</span>
+</div>
+
 <div class="wrap">
   <h1>Starforce Cost Simulator</h1>
   <p class="sub">Paste an MSU.io dynamic pricing link, pick a target star, and get a Monte Carlo estimate of the cost.</p>
@@ -137,7 +150,7 @@
 <script>
 (function(){
   // Same proxy as the stats page: msu.io doesn't send CORS headers for github.io origins.
-  const PROXY_BASE = 'https://crimson-frost-04ea.arcanevorki.workers.dev/?url=';
+  const PROXY_BASE = 'https://msuproxy.vercel.app/api/proxy?url=';
   const proxied = (url) => PROXY_BASE ? PROXY_BASE + encodeURIComponent(url) : url;
   const PRICE_API = (id) => proxied(
     `https://msu.io/maplestoryn/api/msn/dynamicpricing/enhance-price/latest?itemId=${encodeURIComponent(id)}&period=0`
