@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Starforce Cost Simulator</title>
+<meta name="description" content="Monte Carlo estimate of the cost to starforce an MSU.io item to a target star level, using live dynamic pricing.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg: #0c0d13;
+    --surface: #171a26;
+    --surface-2: #1e2232;
+    --border: #2a2e40;
+    --text: #e9e8f2;
+    --text-dim: #9497ab;
+    --text-faint: #62667a;
+    --violet: #8b7bff;
+    --violet-dim: #5b4fc7;
+    --amber: #ffb454;
+    --danger: #ff6b6b;
+    --font-display: 'Space Grotesk', sans-serif;
+    --font-body: 'IBM Plex Sans', sans-serif;
+    --font-mono: 'IBM Plex Mono', monospace;
+  }
+  *{ box-sizing: border-box; }
+  body{
+    margin:0;
+    background: var(--bg);
+    background-image:
+      radial-gradient(ellipse 900px 500px at 15% -10%, rgba(139,123,255,0.16), transparent 60%),
+      radial-gradient(ellipse 700px 500px at 100% 10%, rgba(255,180,84,0.08), transparent 55%);
+    background-attachment: fixed;
+    color: var(--text);
+    font-family: var(--font-body);
+    line-height: 1.5;
+    min-height: 100vh;
+  }
+  a{ color: var(--amber); }
+  :focus-visible{ outline: 2px solid var(--amber); outline-offset: 2px; border-radius: 4px; }
+  .wrap{ max-width: 760px; margin: 0 auto; padding: 48px 20px 64px; }
+  h1{ font-family: var(--font-display); font-size: 2rem; margin: 0 0 6px; letter-spacing: -0.01em; }
+  .sub{ color: var(--text-dim); margin: 0 0 28px; }
+  .card{
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 20px;
+  }
+  label{ display:block; font-size: .8rem; color: var(--text-dim); margin-bottom: 6px; font-weight: 500; }
+  input[type=text], select{
+    width: 100%;
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font: inherit;
+  }
+  input[type=text]{ font-family: var(--font-mono); font-size: .9rem; }
+  .row{ display:grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+  button{
+    margin-top: 18px;
+    background: var(--violet);
+    color: #12101f;
+    border: 0;
+    border-radius: 8px;
+    padding: 11px 22px;
+    font: 600 .95rem var(--font-display);
+    cursor: pointer;
+  }
+  button:disabled{ opacity: .55; cursor: default; }
+  .hint{ color: var(--text-faint); font-size: .78rem; margin-top: 6px; }
+  .error{
+    display:none; margin-top: 18px; padding: 12px 14px; border-radius: 8px;
+    border: 1px solid var(--danger); color: var(--danger); background: rgba(255,107,107,.08); font-size: .9rem;
+  }
+  .error.show{ display:block; }
+  #results{ display:none; margin-top: 22px; }
+  #results.show{ display:block; }
+  .meta{ color: var(--text-dim); font-size: .85rem; margin-bottom: 14px; }
+  .headline{ display:grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 18px; }
+  .stat{ background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+  .stat .k{ font-size: .75rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: .06em; }
+  .stat .v{ font-family: var(--font-mono); font-size: 1.25rem; color: var(--amber); margin-top: 4px; word-break: break-all; }
+  table{ width:100%; border-collapse: collapse; font-size: .92rem; }
+  th, td{ text-align:left; padding: 8px 4px; border-bottom: 1px solid var(--border); }
+  th{ color: var(--text-dim); font-weight: 500; font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; }
+  td.num, th.num{ text-align:right; font-family: var(--font-mono); }
+  .note{ color: var(--text-faint); font-size: .78rem; margin-top: 14px; }
+  @media (max-width: 520px){
+    .row, .headline{ grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Starforce Cost Simulator</h1>
+  <p class="sub">Paste an MSU.io dynamic pricing link, pick a target star, and get a Monte Carlo estimate of the cost.</p>
+
+  <form id="form" class="card" autocomplete="off">
+    <label for="link">Dynamic pricing link</label>
+    <input type="text" id="link" placeholder="https://msu.io/maplestoryn/gamestatus/dynamicpricing/1113306" spellcheck="false">
+    <div class="hint">The item ID is read from the end of the link. A bare ID also works.</div>
+
+    <div class="row">
+      <div>
+        <label for="start">Starting star</label>
+        <select id="start"></select>
+      </div>
+      <div>
+        <label for="target">Target star</label>
+        <select id="target"></select>
+      </div>
+    </div>
+
+    <button type="submit" id="go">Simulate</button>
+    <div id="error" class="error" role="alert"></div>
+  </form>
+
+  <div id="results" class="card">
+    <div class="meta" id="meta"></div>
+    <div class="headline">
+      <div class="stat"><div class="k">Average cost</div><div class="v" id="avg"></div></div>
+      <div class="stat"><div class="k">Median cost</div><div class="v" id="med"></div></div>
+    </div>
+    <table>
+      <thead><tr><th>Percentile</th><th class="num">Cost</th></tr></thead>
+      <tbody id="pcts"></tbody>
+    </table>
+    <div class="note" id="note"></div>
+  </div>
+</div>
+
+<script>
+(function(){
+  // Same proxy as the stats page: msu.io doesn't send CORS headers for github.io origins.
+  const PROXY_BASE = 'https://crimson-frost-04ea.arcanevorki.workers.dev/?url=';
+  const proxied = (url) => PROXY_BASE ? PROXY_BASE + encodeURIComponent(url) : url;
+  const PRICE_API = (id) => proxied(
+    `https://msu.io/maplestoryn/api/msn/dynamicpricing/enhance-price/latest?itemId=${encodeURIComponent(id)}&period=0`
+  );
+
+  const SIMS = 1000;
+  const FLOOR = 10;      // a major failure never drops you below 10 stars
+  const DROP = 10;       // stars lost on a major failure
+  const WEI = 1e18;      // closePrice is in 18-decimal base units
+
+  // [success, maintain, major failure] in %, indexed by current star (0 -> 1 ... 24 -> 25)
+  const RATES = [
+    [99.75, 0.25, 0], [94.5, 5.5, 0], [89.25, 10.75, 0], [89.25, 10.75, 0], [84, 16, 0],
+    [78.75, 21.25, 0], [73.5, 26.5, 0], [68.25, 31.75, 0], [63, 37, 0], [57.75, 42.25, 0],
+    [42, 58, 0], [36.75, 63.25, 0], [36.75, 63.25, 0], [31.5, 68.5, 0], [21, 79, 0],
+    [15.75, 82.17, 2.08], [15.75, 82.17, 2.08], [15.75, 77.51, 6.74], [15.75, 77.51, 6.74],
+    [15.75, 77.11, 7.14], [15.75, 77.11, 7.14], [15.75, 74.73, 9.52],
+    [3.15, 77.48, 19.37], [2.1, 68.53, 29.37], [1.05, 59.37, 39.58]
+  ];
+
+  const $ = (id) => document.getElementById(id);
+  const startSel = $('start'), targetSel = $('target');
+  for (let i = 0; i <= 24; i++) startSel.add(new Option(i + '★', i));
+  for (let i = 1; i <= 25; i++) targetSel.add(new Option(i + '★', i));
+  startSel.value = '0';
+  targetSel.value = '22';
+
+  function extractItemId(text){
+    const t = text.trim();
+    let m = t.match(/dynamicpricing\/(\d+)/i) || t.match(/[?&]itemId=(\d+)/i);
+    if (m) return m[1];
+    return /^\d+$/.test(t) ? t : null;
+  }
+
+  // closePrice strings are huge integers; BigInt keeps the division exact enough before going to Number.
+  function toNeso(str){
+    const n = BigInt(str);
+    const whole = n / 10n ** 18n;
+    const frac = Number(n % 10n ** 18n) / WEI;
+    return Number(whole) + frac;
+  }
+
+  // ---- SIM START ----
+  function simulate(costs, start, target, runs){
+    const results = new Array(runs);
+    for (let r = 0; r < runs; r++){
+      let level = start, total = 0;
+      while (level < target){
+        total += costs[level];
+        const [succ, maint] = RATES[level];
+        const roll = Math.random() * 100;
+        if (roll < succ) level += 1;
+        else if (roll < succ + maint) { /* stays */ }
+        else level = Math.max(FLOOR, level - DROP);
+      }
+      results[r] = total;
+    }
+    return results;
+  }
+
+  function percentile(sorted, p){
+    const idx = (p / 100) * (sorted.length - 1);
+    const lo = Math.floor(idx), hi = Math.ceil(idx);
+    return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+  }
+  // ---- SIM END ----
+
+  const fmt = (n) => Math.round(n).toLocaleString('en-US');
+
+  function showError(msg){
+    const e = $('error');
+    e.textContent = msg || '';
+    e.classList.toggle('show', !!msg);
+  }
+
+  $('form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    showError('');
+    $('results').classList.remove('show');
+
+    const id = extractItemId($('link').value);
+    if (!id) return showError('Couldn\'t find an item ID. Paste a link like https://msu.io/maplestoryn/gamestatus/dynamicpricing/1113306');
+
+    const start = +startSel.value, target = +targetSel.value;
+    if (target <= start) return showError('Target star must be higher than the starting star.');
+
+    const btn = $('go');
+    btn.disabled = true; btn.textContent = 'Fetching…';
+    try{
+      let res;
+      try { res = await fetch(PRICE_API(id), { headers: { 'Accept': 'application/json' } }); }
+      catch(e){ throw new Error('Network or CORS error reaching the price API. Check the proxy is up and allows this endpoint.'); }
+      if (!res.ok) throw new Error('Price API returned HTTP ' + res.status + '. Check the item ID.');
+      const data = await res.json();
+
+      const list = Array.isArray(data.starForce) ? data.starForce : [];
+      const costs = new Array(25).fill(null);
+      for (const row of list){
+        if (row && Number.isInteger(row.itemUpgrade) && row.itemUpgrade >= 0 && row.itemUpgrade <= 24 && row.closePrice != null){
+          costs[row.itemUpgrade] = toNeso(String(row.closePrice));
+        }
+      }
+      for (let i = start; i < target; i++){
+        if (costs[i] == null) throw new Error('No starforce price returned for the ' + i + '→' + (i + 1) + ' step.');
+      }
+      // Major failures can drop you back to the floor, so those steps need prices too.
+      const lowest = (start < 10 ? start : 10);
+      for (let i = lowest; i < target; i++){
+        if (costs[i] == null) throw new Error('No starforce price returned for the ' + i + '→' + (i + 1) + ' step.');
+      }
+
+      btn.textContent = 'Simulating…';
+      await new Promise(r => setTimeout(r, 0));
+      const runs = simulate(costs, start, target, SIMS);
+      const sorted = runs.slice().sort((a, b) => a - b);
+      const avg = runs.reduce((a, b) => a + b, 0) / runs.length;
+
+      $('avg').textContent = fmt(avg);
+      $('med').textContent = fmt(percentile(sorted, 50));
+      $('pcts').innerHTML = [1, 5, 25, 50, 75, 99]
+        .map(p => `<tr><td>${p}%</td><td class="num">${fmt(percentile(sorted, p))}</td></tr>`).join('');
+
+      const upd = data.latestUpdatedAt ? new Date(data.latestUpdatedAt).toLocaleString() : 'unknown';
+      $('meta').textContent = `Item ${id} · ${start}★ → ${target}★ · ${SIMS.toLocaleString()} simulations · prices updated ${upd}`;
+      $('note').textContent = 'Costs are in NESO (closePrice ÷ 10^18) and assume the quoted price for each attempt at that star. Premium-step pricing and any events/discounts are not modeled.';
+      $('results').classList.add('show');
+    }catch(err){
+      showError(err.message || String(err));
+    }finally{
+      btn.disabled = false; btn.textContent = 'Simulate';
+    }
+  });
+})();
+</script>
+</body>
+</html>
