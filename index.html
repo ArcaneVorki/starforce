@@ -97,6 +97,7 @@
   th, td{ text-align:left; padding: 8px 4px; border-bottom: 1px solid var(--border); }
   th{ color: var(--text-dim); font-weight: 500; font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; }
   td.num, th.num{ text-align:right; font-family: var(--font-mono); }
+  .linkbtn{ margin:0; padding:0; background:none; color:var(--amber); font:inherit; text-decoration:underline; cursor:pointer; border:0; }
   .note{ color: var(--text-faint); font-size: .78rem; margin-top: 14px; }
   @media (max-width: 520px){
     .row, .headline{ grid-template-columns: 1fr; }
@@ -156,6 +157,11 @@
     `https://msu.io/maplestoryn/api/msn/dynamicpricing/enhance-price/latest?itemId=${encodeURIComponent(id)}&period=0`
   );
 
+  // Shared price store: the proxy project's /api/prices commits each item's prices to a GitHub
+  // branch; everyone reads that file straight from GitHub, with no proxy call.
+  const SHARED_BASE = 'https://raw.githubusercontent.com/arcanevorki/starforce/price-data/prices/';
+  const SAVE_API = (id, force) => `https://msuproxy.vercel.app/api/prices?itemId=${encodeURIComponent(id)}${force ? '&force=1' : ''}`;
+
   const SIMS = 1000;
   const FLOOR = 10;      // a major failure never drops you below 10 stars
   const DROP = 10;       // stars lost on a major failure
@@ -193,6 +199,91 @@
     return Number(whole) + frac;
   }
 
+  // ---- PRICE CACHE ----
+  // Prices only change on the premium update: Dec 24 2026 00:00 UTC, then every 14 days.
+  // Each item's prices are saved in this browser (localStorage) until the next update, so
+  // repeat lookups never touch the proxy. Cache is per browser/device.
+  const CACHE_PREFIX = 'sfprices:v1:';
+  const ANCHOR_MS = Date.UTC(2026, 11, 24, 0, 0, 0);
+  const PERIOD_MS = 14 * 24 * 3600 * 1000;
+  const STALE_RETRY_MS = 60 * 60 * 1000;
+
+  const nextBoundary = (now) => ANCHOR_MS + (Math.floor((now - ANCHOR_MS) / PERIOD_MS) + 1) * PERIOD_MS;
+  const lastBoundary = (now) => nextBoundary(now) - PERIOD_MS;
+
+  function cacheRead(id){
+    try{
+      const raw = localStorage.getItem(CACHE_PREFIX + id);
+      return raw ? JSON.parse(raw) : null;
+    }catch(e){ return null; }
+  }
+  function cacheWrite(id, entry){
+    try{ localStorage.setItem(CACHE_PREFIX + id, JSON.stringify(entry)); }catch(e){ /* storage blocked/full: just skip caching */ }
+  }
+
+  async function fetchJson(url){
+    let res;
+    try { res = await fetch(url, { headers: { 'Accept': 'application/json' } }); }
+    catch(e){ throw new Error('NETWORK'); }
+    if (!res.ok) throw new Error('HTTP_' + res.status);
+    return res.json();
+  }
+
+  function normalize(full){
+    if (!full || !Array.isArray(full.starForce) || !full.starForce.length) throw new Error('Price API response had no starForce prices. Check the item ID.');
+    return {
+      latestUpdatedAt: full.latestUpdatedAt || null,
+      nextPremiumUpdateAt: full.nextPremiumUpdateAt || null,
+      starForce: full.starForce.map(r => ({ itemUpgrade: r.itemUpgrade, closePrice: r.closePrice })),
+    };
+  }
+
+  // Prices are current if the data was published at or after the latest premium update.
+  const isFresh = (d, now) => Date.parse(d.latestUpdatedAt) >= lastBoundary(now);
+
+  // Lookup order: this browser's cache -> shared file on GitHub -> proxy (which also saves to GitHub).
+  async function getPrices(id, force){
+    const now = Date.now();
+    const cached = cacheRead(id);
+    if (!force && cached && cached.data && now < cached.expiresAt){
+      return { data: cached.data, source: 'cache', savedAt: cached.savedAt };
+    }
+    try{
+      let data = null, source = 'live';
+      if (!force){
+        try{
+          const shared = normalize(await fetchJson(SHARED_BASE + encodeURIComponent(id) + '.json'));
+          if (isFresh(shared, now)){ data = shared; source = 'shared'; }
+        }catch(e){ /* no shared file yet, or GitHub unreachable: fall through */ }
+      }
+      if (!data){
+        try { data = normalize(await fetchJson(SAVE_API(id, force))); }
+        catch(e){
+          // Save endpoint down? Fall back to the plain proxy so lookups still work.
+          try { data = normalize(await fetchJson(PRICE_API(id))); }
+          catch(e2){
+            if (e2.message === 'NETWORK') throw new Error('Network or CORS error reaching the price API. Check the proxy is up and allows this endpoint.');
+            if (/^HTTP_/.test(e2.message)) throw new Error('Price API returned ' + e2.message.replace('HTTP_', 'HTTP ') + '. Check the item ID.');
+            throw e2;
+          }
+        }
+      }
+      // Expire at the next premium update (the API's own date if it's in the future, else the schedule).
+      const apiNext = data.nextPremiumUpdateAt ? Date.parse(data.nextPremiumUpdateAt) : NaN;
+      let expiresAt = (apiNext > now) ? apiNext : nextBoundary(now);
+      // If the server still serves prices from before the latest update, re-check soon.
+      if (!isFresh(data, now)) expiresAt = Math.min(expiresAt, now + STALE_RETRY_MS);
+
+      cacheWrite(id, { data, savedAt: now, expiresAt });
+      return { data, source, savedAt: now };
+    }catch(err){
+      if (cached && cached.data) return { data: cached.data, source: 'stale', savedAt: cached.savedAt };
+      throw err;
+    }
+  }
+  let forceRefresh = false;
+  // ---- PRICE CACHE END ----
+
   // ---- SIM START ----
   function simulate(costs, start, target, runs){
     const results = new Array(runs);
@@ -218,6 +309,7 @@
   }
   // ---- SIM END ----
 
+  const escapeHtml = (t) => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmt = (n) => Math.round(n).toLocaleString('en-US');
 
   function showError(msg){
@@ -240,11 +332,8 @@
     const btn = $('go');
     btn.disabled = true; btn.textContent = 'Fetching…';
     try{
-      let res;
-      try { res = await fetch(PRICE_API(id), { headers: { 'Accept': 'application/json' } }); }
-      catch(e){ throw new Error('Network or CORS error reaching the price API. Check the proxy is up and allows this endpoint.'); }
-      if (!res.ok) throw new Error('Price API returned HTTP ' + res.status + '. Check the item ID.');
-      const data = await res.json();
+      const { data, source, savedAt } = await getPrices(id, forceRefresh);
+      forceRefresh = false;
 
       const list = Array.isArray(data.starForce) ? data.starForce : [];
       const costs = new Array(25).fill(null);
@@ -274,7 +363,13 @@
         .map(p => `<tr><td>${p}%</td><td class="num">${fmt(percentile(sorted, p))}</td></tr>`).join('');
 
       const upd = data.latestUpdatedAt ? new Date(data.latestUpdatedAt).toLocaleString() : 'unknown';
-      $('meta').textContent = `Item ${id} · ${start}★ → ${target}★ · ${SIMS.toLocaleString()} simulations · prices updated ${upd}`;
+      const srcTxt = source === 'shared' ? 'shared prices from GitHub'
+        : source === 'cache' ? `cached ${new Date(savedAt).toLocaleString()}`
+        : source === 'stale' ? `<b style="color:var(--danger)">offline, using older cache from ${new Date(savedAt).toLocaleString()}</b>`
+        : 'fetched just now';
+      const nextUpd = new Date(data.nextPremiumUpdateAt && Date.parse(data.nextPremiumUpdateAt) > Date.now() ? data.nextPremiumUpdateAt : nextBoundary(Date.now())).toLocaleString();
+      $('meta').innerHTML = `Item ${escapeHtml(id)} · ${start}★ → ${target}★ · ${SIMS.toLocaleString()} simulations<br>Prices updated ${escapeHtml(upd)} · ${srcTxt} · next update ${escapeHtml(nextUpd)} · <button type="button" class="linkbtn" id="refresh">Refresh prices</button>`;
+      $('refresh').addEventListener('click', () => { forceRefresh = true; $('form').requestSubmit(); });
       $('note').textContent = 'Costs are in NESO (closePrice ÷ 10^18) and assume the quoted price for each attempt at that star. Premium-step pricing and any events/discounts are not modeled.';
       $('results').classList.add('show');
     }catch(err){
