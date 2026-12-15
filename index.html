@@ -344,10 +344,44 @@
     '1122443': 'Daybreak Pendant',
     '1113306': 'Endless Terror',
     '1032330': 'Estella Earrings',
-    '1122430': 'Source of Suffering',
   };
-  const nameOf = (id) => ITEM_NAMES[id] || String(id);
-  const labelOf = (id) => ITEM_NAMES[id] ? `${ITEM_NAMES[id]} (${id})` : String(id);
+  // Names learned later (from msu.io, or the shared names.json on GitHub) are remembered in this browser.
+  const NAMES_KEY = 'sfnames:v1';
+  let storedNames = {};
+  try { storedNames = JSON.parse(localStorage.getItem(NAMES_KEY) || '{}') || {}; } catch(e){}
+  const nameOf = (id) => ITEM_NAMES[id] || storedNames[id] || String(id);
+  const hasName = (id) => nameOf(id) !== String(id);
+  const labelOf = (id) => hasName(id) ? `${nameOf(id)} (${id})` : String(id);
+  function saveName(id, name){
+    if (typeof name !== 'string') return;
+    name = name.trim().slice(0, 100);
+    if (!name || storedNames[id] === name) return;
+    storedNames[id] = name;
+    try{ localStorage.setItem(NAMES_KEY, JSON.stringify(storedNames)); }catch(e){}
+  }
+  const NAMES_URL = 'https://raw.githubusercontent.com/arcanevorki/starforce/price-data/names.json';
+  const NAME_API = (id) => `https://msuproxy.vercel.app/api/name?itemId=${encodeURIComponent(id)}`;
+  const GROUP_API = (id) => proxied(`https://msu.io/maplestoryn/api/msn/dynamicpricing/items/group/${encodeURIComponent(id)}`);
+
+  async function fetchNameFrom(url, ms){
+    const r = await fetch(url, { headers: { 'Accept': 'application/json' }, signal: AbortSignal.timeout(ms) });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    if (!j || typeof j.itemName !== 'string' || !j.itemName.trim()) throw new Error('no name');
+    return j.itemName;
+  }
+  // New item: ask the save endpoint first (it also records the name on GitHub for everyone),
+  // then fall back to the plain proxy. Returns null if every attempt fails; the ID is shown then.
+  async function ensureName(id){
+    if (hasName(id)) return nameOf(id);
+    for (const url of [NAME_API(id), GROUP_API(id), GROUP_API(id)]){
+      try{ const n = await fetchNameFrom(url, 6000); saveName(id, n); return nameOf(id); }catch(e){}
+    }
+    return null;
+  }
+  function syncSearchLabel(id){
+    if (extractItemId(linkEl.value) === id && (!searchEl.value || searchEl.value === id || searchEl.value === String(id))) searchEl.value = labelOf(id);
+  }
   const DYN_URL = (id) => 'https://msu.io/maplestoryn/gamestatus/dynamicpricing/' + id;
   const REPO_LIST_API = 'https://api.github.com/repos/ArcaneVorki/starforce/contents/prices?ref=price-data';
 
@@ -367,7 +401,7 @@
   }
   function knownItems(){
     const cached = new Set([...remoteIds, ...localIds()]);
-    const ids = new Set([...Object.keys(ITEM_NAMES), ...cached]);
+    const ids = new Set([...Object.keys(ITEM_NAMES), ...Object.keys(storedNames), ...cached]);
     return [...ids]
       .map(id => ({ id, name: nameOf(id), cached: cached.has(id) }))
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
@@ -379,7 +413,7 @@
     if (/^\d{3,12}$/.test(q) && !shown.some(it => it.id === q)) shown.push({ id: q, name: q, cached: false, adhoc: true });
     activeIdx = Math.min(activeIdx, shown.length - 1);
     listEl.innerHTML = shown.length
-      ? shown.map((it, i) => `<li role="option" data-id="${escapeHtml(it.id)}" class="${i === activeIdx ? 'active' : ''}"><span>${escapeHtml(it.name)}${ITEM_NAMES[it.id] ? `<span class="id">${escapeHtml(it.id)}</span>` : ''}</span>${it.cached ? '<span class="tag">cached</span>' : (it.adhoc ? '<span class="tag">look up</span>' : '')}</li>`).join('')
+      ? shown.map((it, i) => `<li role="option" data-id="${escapeHtml(it.id)}" class="${i === activeIdx ? 'active' : ''}"><span>${escapeHtml(it.name)}${hasName(it.id) ? `<span class="id">${escapeHtml(it.id)}</span>` : ''}</span>${it.cached ? '<span class="tag">cached</span>' : (it.adhoc ? '<span class="tag">look up</span>' : '')}</li>`).join('')
       : '<li class="empty">No matching items. Paste a link below to look one up.</li>';
     listEl.hidden = false;
     searchEl.setAttribute('aria-expanded', 'true');
@@ -422,6 +456,17 @@
         const m = /^(\d+)\.json$/.exec((f && f.name) || '');
         if (m) remoteIds.add(m[1]);
       }
+      if (!listEl.hidden) renderList();
+    }catch(e){}
+  })();
+
+  // Shared names saved on GitHub: one request fills in names for every cached item.
+  (async () => {
+    try{
+      const r = await fetch(NAMES_URL, { headers: { 'Accept': 'application/json' } });
+      if (!r.ok) return;
+      const j = await r.json();
+      for (const [id, n] of Object.entries(j || {})) if (/^\d{1,12}$/.test(id)) saveName(id, n);
       if (!listEl.hidden) renderList();
     }catch(e){}
   })();
@@ -508,10 +553,20 @@
         : source === 'stale' ? `<b style="color:var(--danger)">offline, using older cache from ${new Date(savedAt).toLocaleString()}</b>`
         : 'fetched just now';
       const nextUpd = new Date(data.nextPremiumUpdateAt && Date.parse(data.nextPremiumUpdateAt) > Date.now() ? data.nextPremiumUpdateAt : nextBoundary(Date.now())).toLocaleString();
-      $('meta').innerHTML = `${escapeHtml(labelOf(id))} · ${start}★ → ${target}★ · ${SIMS.toLocaleString()} simulations<br>Prices updated ${escapeHtml(upd)} · ${srcTxt} · next update ${escapeHtml(nextUpd)} · <button type="button" class="linkbtn" id="refresh">Refresh prices</button>`;
+      $('meta').innerHTML = `<span id="metaName" data-id="${escapeHtml(id)}">${escapeHtml(labelOf(id))}</span> · ${start}★ → ${target}★ · ${SIMS.toLocaleString()} simulations<br>Prices updated ${escapeHtml(upd)} · ${srcTxt} · next update ${escapeHtml(nextUpd)} · <button type="button" class="linkbtn" id="refresh">Refresh prices</button>`;
       $('refresh').addEventListener('click', () => { forceRefresh = true; $('form').requestSubmit(); });
       $('note').textContent = 'Costs are in NESO (closePrice ÷ 10^18) and assume the quoted price for each attempt at that star. Premium-step pricing and any events/discounts are not modeled.';
       $('results').classList.add('show');
+      syncSearchLabel(id);
+      if (!hasName(id)){
+        // New item: look up its name in the background and update the page when it arrives.
+        ensureName(id).then((n) => {
+          if (!n) return;
+          const el = $('metaName');
+          if (el && el.dataset.id === id) el.textContent = labelOf(id);
+          syncSearchLabel(id);
+        });
+      }
     }catch(err){
       showError(err.message || String(err));
     }finally{
