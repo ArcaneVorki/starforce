@@ -98,6 +98,18 @@
   th{ color: var(--text-dim); font-weight: 500; font-size: .78rem; text-transform: uppercase; letter-spacing: .06em; }
   td.num, th.num{ text-align:right; font-family: var(--font-mono); }
   .linkbtn{ margin:0; padding:0; background:none; color:var(--amber); font:inherit; text-decoration:underline; cursor:pointer; border:0; }
+  .combo{ position:relative; margin-bottom: 16px; }
+  .combo-list{
+    position:absolute; z-index:10; left:0; right:0; top: calc(100% + 4px); margin:0; padding:4px; list-style:none;
+    background: var(--surface-2); border:1px solid var(--border); border-radius:8px; max-height: 260px; overflow:auto;
+    box-shadow: 0 10px 30px rgba(0,0,0,.45);
+  }
+  .combo-list[hidden]{ display:none; }
+  .combo-list li{ display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 10px; border-radius:6px; cursor:pointer; font-size:.92rem; }
+  .combo-list li:hover, .combo-list li.active{ background: rgba(139,123,255,0.18); }
+  .combo-list li.empty{ color: var(--text-faint); cursor:default; background:none; }
+  .combo-list .id{ color: var(--text-faint); font-family: var(--font-mono); font-size:.78rem; margin-left:6px; }
+  .combo-list .tag{ font-size:.68rem; text-transform:uppercase; letter-spacing:.06em; color: var(--amber); border:1px solid rgba(255,180,84,.4); border-radius:999px; padding:1px 8px; white-space:nowrap; }
   .note{ color: var(--text-faint); font-size: .78rem; margin-top: 14px; }
   @media (max-width: 520px){
     .row, .headline{ grid-template-columns: 1fr; }
@@ -112,12 +124,18 @@
 
 <div class="wrap">
   <h1>Starforce Cost Simulator</h1>
-  <p class="sub">Paste an MSU.io dynamic pricing link, pick a target star, and get a Monte Carlo estimate of the cost.</p>
+  <p class="sub">Search a cached item or paste an MSU.io dynamic pricing link, pick a target star, and get a Monte Carlo estimate of the cost.</p>
 
   <form id="form" class="card" autocomplete="off">
+    <label for="itemSearch">Search items</label>
+    <div class="combo">
+      <input type="text" id="itemSearch" placeholder="Search by item name or ID…" role="combobox" aria-expanded="false" aria-controls="itemList" aria-autocomplete="list" autocomplete="off" spellcheck="false">
+      <ul id="itemList" class="combo-list" role="listbox" hidden></ul>
+    </div>
+
     <label for="link">Dynamic pricing link</label>
     <input type="text" id="link" placeholder="https://msu.io/maplestoryn/gamestatus/dynamicpricing/1113306" spellcheck="false">
-    <div class="hint">The item ID is read from the end of the link. A bare ID also works.</div>
+    <div class="hint">Picking an item above fills this in. You can also paste any link — the item ID is read from the end, and a bare ID works too.</div>
 
     <div class="row">
       <div>
@@ -129,6 +147,8 @@
         <select id="target"></select>
       </div>
     </div>
+
+    <div class="hint" id="maxNote"></div>
 
     <button type="submit" id="go">Simulate</button>
     <div id="error" class="error" role="alert"></div>
@@ -318,6 +338,122 @@
     e.classList.toggle('show', !!msg);
   }
 
+  // ---- ITEM SEARCH ----
+  // Add new items here as  'itemId': 'Name'. Anything not listed shows its item ID as the name.
+  const ITEM_NAMES = {
+    '1122443': 'Daybreak Pendant',
+    '1113306': 'Endless Terror',
+    '1032330': 'Estella Earrings',
+  };
+  const nameOf = (id) => ITEM_NAMES[id] || String(id);
+  const labelOf = (id) => ITEM_NAMES[id] ? `${ITEM_NAMES[id]} (${id})` : String(id);
+  const DYN_URL = (id) => 'https://msu.io/maplestoryn/gamestatus/dynamicpricing/' + id;
+  const REPO_LIST_API = 'https://api.github.com/repos/ArcaneVorki/starforce/contents/prices?ref=price-data';
+
+  const searchEl = $('itemSearch'), listEl = $('itemList'), linkEl = $('link');
+  const remoteIds = new Set();   // items saved in the shared GitHub cache
+  let shown = [], activeIdx = -1;
+
+  function localIds(){
+    const ids = [];
+    try{
+      for (let i = 0; i < localStorage.length; i++){
+        const k = localStorage.key(i);
+        if (k && k.startsWith(CACHE_PREFIX)) ids.push(k.slice(CACHE_PREFIX.length));
+      }
+    }catch(e){}
+    return ids;
+  }
+  function knownItems(){
+    const cached = new Set([...remoteIds, ...localIds()]);
+    const ids = new Set([...Object.keys(ITEM_NAMES), ...cached]);
+    return [...ids]
+      .map(id => ({ id, name: nameOf(id), cached: cached.has(id) }))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  }
+  function renderList(){
+    const q = searchEl.value.trim().toLowerCase();
+    shown = knownItems().filter(it => !q || it.name.toLowerCase().includes(q) || it.id.includes(q)).slice(0, 12);
+    // A typed item ID that isn't known yet can still be looked up directly.
+    if (/^\d{3,12}$/.test(q) && !shown.some(it => it.id === q)) shown.push({ id: q, name: q, cached: false, adhoc: true });
+    activeIdx = Math.min(activeIdx, shown.length - 1);
+    listEl.innerHTML = shown.length
+      ? shown.map((it, i) => `<li role="option" data-id="${escapeHtml(it.id)}" class="${i === activeIdx ? 'active' : ''}"><span>${escapeHtml(it.name)}${ITEM_NAMES[it.id] ? `<span class="id">${escapeHtml(it.id)}</span>` : ''}</span>${it.cached ? '<span class="tag">cached</span>' : (it.adhoc ? '<span class="tag">look up</span>' : '')}</li>`).join('')
+      : '<li class="empty">No matching items. Paste a link below to look one up.</li>';
+    listEl.hidden = false;
+    searchEl.setAttribute('aria-expanded', 'true');
+  }
+  function hideList(){ listEl.hidden = true; searchEl.setAttribute('aria-expanded', 'false'); activeIdx = -1; }
+  function pickItem(id){
+    linkEl.value = DYN_URL(id);
+    searchEl.value = labelOf(id);
+    hideList();
+    showError('');
+    syncMaxForItem(id);
+  }
+  searchEl.addEventListener('focus', () => { searchEl.select(); renderList(); });
+  searchEl.addEventListener('input', () => { activeIdx = -1; renderList(); });
+  searchEl.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp'){
+      e.preventDefault();
+      if (listEl.hidden) renderList();
+      if (!shown.length) return;
+      activeIdx = (activeIdx + (e.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length;
+      renderList();
+    } else if (e.key === 'Enter'){
+      e.preventDefault();               // don't submit the form from the search box
+      const it = shown[activeIdx >= 0 ? activeIdx : 0];
+      if (it) pickItem(it.id);
+    } else if (e.key === 'Escape'){ hideList(); }
+  });
+  listEl.addEventListener('click', (e) => {
+    const li = e.target.closest('li[data-id]');
+    if (li) pickItem(li.dataset.id);
+  });
+  document.addEventListener('click', (e) => { if (!e.target.closest('.combo')) hideList(); });
+
+  // Items already saved on GitHub (best effort; the list still works from names + this browser's cache).
+  (async () => {
+    try{
+      const r = await fetch(REPO_LIST_API, { headers: { 'Accept': 'application/vnd.github+json' } });
+      if (!r.ok) return;
+      for (const f of await r.json()){
+        const m = /^(\d+)\.json$/.exec((f && f.name) || '');
+        if (m) remoteIds.add(m[1]);
+      }
+      if (!listEl.hidden) renderList();
+    }catch(e){}
+  })();
+
+  // ---- MAX STAR PER ITEM ----
+  // Some items stop short of 25★ (e.g. only 15★). The highest target is the first star with no price.
+  function buildCosts(data){
+    const costs = new Array(25).fill(null);
+    for (const row of (Array.isArray(data.starForce) ? data.starForce : [])){
+      if (row && Number.isInteger(row.itemUpgrade) && row.itemUpgrade >= 0 && row.itemUpgrade <= 24 && row.closePrice != null){
+        costs[row.itemUpgrade] = toNeso(String(row.closePrice));
+      }
+    }
+    return costs;
+  }
+  const maxTargetOf = (costs) => { const i = costs.indexOf(null); return i === -1 ? 25 : i; };
+
+  function applyMaxStar(max){
+    for (const o of targetSel.options) o.disabled = +o.value > max;
+    for (const o of startSel.options) o.disabled = +o.value >= max;
+    if (max > 0 && +targetSel.value > max) targetSel.value = String(max);
+    if (+startSel.value >= max) startSel.value = '0';
+    $('maxNote').textContent = max < 25 ? `This item only has prices up to ${max}★, so the target is capped at ${max}★.` : '';
+  }
+  // Use what this browser already knows about the item, otherwise allow the full range.
+  function syncMaxForItem(id){
+    let max = 25;
+    const c = id ? cacheRead(id) : null;
+    if (c && c.data) max = maxTargetOf(buildCosts(c.data));
+    applyMaxStar(max);
+  }
+  linkEl.addEventListener('input', () => syncMaxForItem(extractItemId(linkEl.value)));
+
   $('form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     showError('');
@@ -335,12 +471,15 @@
       const { data, source, savedAt } = await getPrices(id, forceRefresh);
       forceRefresh = false;
 
-      const list = Array.isArray(data.starForce) ? data.starForce : [];
-      const costs = new Array(25).fill(null);
-      for (const row of list){
-        if (row && Number.isInteger(row.itemUpgrade) && row.itemUpgrade >= 0 && row.itemUpgrade <= 24 && row.closePrice != null){
-          costs[row.itemUpgrade] = toNeso(String(row.closePrice));
-        }
+      const costs = buildCosts(data);
+      const maxT = maxTargetOf(costs);
+      applyMaxStar(maxT);
+      const itemName = nameOf(id);
+      if (maxT <= start){
+        throw new Error(`${itemName} only has prices up to ${maxT}★, so it can't be starforced from ${start}★. Pick a lower starting star.`);
+      }
+      if (target > maxT){
+        throw new Error(`${itemName} only goes up to ${maxT}★, so a ${target}★ target isn't possible. Target changed to ${maxT}★ — press Simulate again.`);
       }
       for (let i = start; i < target; i++){
         if (costs[i] == null) throw new Error('No starforce price returned for the ' + i + '→' + (i + 1) + ' step.');
@@ -368,7 +507,7 @@
         : source === 'stale' ? `<b style="color:var(--danger)">offline, using older cache from ${new Date(savedAt).toLocaleString()}</b>`
         : 'fetched just now';
       const nextUpd = new Date(data.nextPremiumUpdateAt && Date.parse(data.nextPremiumUpdateAt) > Date.now() ? data.nextPremiumUpdateAt : nextBoundary(Date.now())).toLocaleString();
-      $('meta').innerHTML = `Item ${escapeHtml(id)} · ${start}★ → ${target}★ · ${SIMS.toLocaleString()} simulations<br>Prices updated ${escapeHtml(upd)} · ${srcTxt} · next update ${escapeHtml(nextUpd)} · <button type="button" class="linkbtn" id="refresh">Refresh prices</button>`;
+      $('meta').innerHTML = `${escapeHtml(labelOf(id))} · ${start}★ → ${target}★ · ${SIMS.toLocaleString()} simulations<br>Prices updated ${escapeHtml(upd)} · ${srcTxt} · next update ${escapeHtml(nextUpd)} · <button type="button" class="linkbtn" id="refresh">Refresh prices</button>`;
       $('refresh').addEventListener('click', () => { forceRefresh = true; $('form').requestSubmit(); });
       $('note').textContent = 'Costs are in NESO (closePrice ÷ 10^18) and assume the quoted price for each attempt at that star. Premium-step pricing and any events/discounts are not modeled.';
       $('results').classList.add('show');
